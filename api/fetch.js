@@ -35,7 +35,10 @@ function resolveFallback(hostname) {
   return new Promise((resolve, reject) => {
     fallbackResolver.resolve4(hostname, (err, addresses) => {
       if (!err && addresses?.length) return resolve(addresses);
-      resolveOverHttps(hostname).then(resolve, reject);
+      const backupReason = err ? (err.code || err.message) : 'no address';
+      resolveOverHttps(hostname).then(resolve, (httpsErr) => {
+        reject(new Error(`backup DNS: ${backupReason}; DNS over HTTPS: ${httpsErr.code || httpsErr.message}`));
+      });
     });
   });
 }
@@ -48,7 +51,12 @@ function lookupWithFallback(hostname, options, callback) {
       (addresses) => options.all
         ? callback(null, addresses.map(a => ({ address: a, family: 4 })))
         : callback(null, addresses[0], 4),
-      () => callback(err)
+      (fallbackErr) => {
+        const combined = new Error(`${err.message} (${fallbackErr.message})`);
+        combined.code = err.code;
+        console.error('Moodle DNS lookup failed:', combined.message);
+        callback(combined);
+      }
     );
   });
 }
