@@ -2,12 +2,32 @@ const { createClient } = require('@supabase/supabase-js');
 const ical = require('node-ical');
 const https = require('https');
 const http = require('http');
+const dns = require('dns');
+
+// Some DNS servers (Google's, and the one Vercel uses) sometimes answer that
+// moodleXX.technion.ac.il doesn't exist, while Technion's own servers have it.
+// When that happens, ask Cloudflare and Quad9 instead.
+const fallbackResolver = new dns.Resolver({ timeout: 3000, tries: 1 });
+fallbackResolver.setServers(['1.1.1.1', '9.9.9.9']);
+
+function lookupWithFallback(hostname, options, callback) {
+  if (typeof options === 'function') { callback = options; options = {}; }
+  dns.lookup(hostname, options, (err, address, family) => {
+    if (!err || err.code !== 'ENOTFOUND') return callback(err, address, family);
+    fallbackResolver.resolve4(hostname, (fallbackErr, addresses) => {
+      if (fallbackErr || !addresses?.length) return callback(err);
+      if (options.all) return callback(null, addresses.map(a => ({ address: a, family: 4 })));
+      callback(null, addresses[0], 4);
+    });
+  });
+}
 
 function fetchIcal(url, depth = 0) {
   if (depth > 5) return Promise.reject(new Error('Too many redirects'));
   return new Promise((resolve, reject) => {
     const lib = url.startsWith('https') ? https : http;
     const req = lib.get(url, {
+      lookup: lookupWithFallback,
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; TechnionTracker/1.0)',
         'Accept': 'text/calendar, text/plain, */*',
@@ -30,7 +50,7 @@ function fetchIcal(url, depth = 0) {
 // moodle.technion.ac.il redirects to this year's Moodle (e.g. moodle26.technion.ac.il)
 function currentMoodleHost() {
   return new Promise((resolve) => {
-    const req = https.request('https://moodle.technion.ac.il/', { method: 'HEAD', timeout: 3000 }, (res) => {
+    const req = https.request('https://moodle.technion.ac.il/', { method: 'HEAD', timeout: 3000, lookup: lookupWithFallback }, (res) => {
       try {
         resolve(new URL(res.headers.location).hostname);
       } catch (_) {
